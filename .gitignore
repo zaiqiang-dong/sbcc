@@ -27,3 +27,5 @@ src/cc/compat/linux/bpf.h
 # ctags
 **/tags
 
+libbpf-tools/blazesym/target/
+libbpf-tools/blazesym/Cargo.lock

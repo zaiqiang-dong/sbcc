@@ -13,6 +13,18 @@ LIBBPF_EXAMPLE_SRC := libbpf-example
 INCLUDES := -I$(OUTPUT) -I../src/cc/libbpf/include/uapi -I$(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)
 CFLAGS := -g -O2 -Wall
 BPFCFLAGS := -g -O2 -Wall
+# Emit per-object compile-database fragments (clang -MJ); enabled by the
+# `compile-commands` target below. Requires a clang-based CC (gcc has no -MJ).
+ifdef GEN_COMPILE_DB
+MJFLAGS = -MJ $@.json
+endif
+
+# Get Clang's default includes on this system. We'll explicitly add these dirs
+# to the includes list when compiling with `-target bpf` because otherwise some
+# architecture-specific dirs will be "missing" and clang won't be able to find
+# <asm/errno.h> etc. (same as libbpf-example/Makefile and upstream bcc).
+CLANG_BPF_SYS_INCLUDES := $(shell $(CLANG) -v -E - </dev/null 2>&1 \
+	| sed -n '/<...> search starts here:/,/End of search list./{ s| \(/.*\)|-idirafter \1|p }')
 INSTALL ?= install
 prefix ?= /usr/local
 ARCH ?= $(shell uname -m | sed 's/x86_64/x86/' | sed 's/aarch64/arm64/' \
@@ -175,7 +187,27 @@ endif
 .PHONY: clean
 clean:
 	$(call msg,CLEAN)
-	$(Q)rm -rf $(OUTPUT) $(APPS) $(APP_ALIASES) $(OUTPUT_BIN)
+	$(Q)rm -rf $(OUTPUT) $(APPS) $(APP_ALIASES) $(OUTPUT_BIN) compile_commands.json
+
+# Generate compile_commands.json (for clangd & friends): rebuild all objects
+# with clang -MJ fragments, then merge them (needs jq and GNU sed on PATH).
+# Phase 1 builds libbpf.a/bpftool with the default CC (vendored sources do
+# not compile with modern clang); phase 2 recompiles only tool objects, so
+# the CC override never reaches the vendored sub-builds.
+# CC used for generation; must support -MJ. For cross builds pass e.g.
+# COMPILE_DB_CC="clang --target=aarch64-linux-gnu".
+COMPILE_DB_CC ?= $(CLANG)
+.PHONY: compile-commands
+compile-commands:
+	$(call msg,GEN,compile_commands.json)
+	$(Q)$(MAKE) $(LIBBPF_OBJ) $(BPFTOOL)
+	$(Q)rm -f $(OUTPUT)/*.o $(OUTPUT)/*.o.json \
+		$(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/*.o $(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/*.o.json
+	$(Q)$(MAKE) CC="$(COMPILE_DB_CC)" GEN_COMPILE_DB=1 all
+	$(Q)fragments=$$(find $(OUTPUT) -name '*.o.json' | sort); \
+	[ -n "$$fragments" ] || { echo 'error: no -MJ fragments generated' >&2; exit 1; }; \
+	sed -s '$$s/,$$//' $$fragments | jq -s '.' > compile_commands.json && \
+	rm -f $$fragments
 
 $(LIBBLAZESYM_SRC)::
 	$(Q)cd blazesym && cargo build --release --features=cheader
@@ -213,7 +245,7 @@ $(patsubst %,$(OUTPUT)/%.o,$(APPS)): %.o: %.skel.h
 
 $(OUTPUT)/%.o: %.c $(wildcard %.h) $(LIBBPF_OBJ) | $(OUTPUT)
 	$(call msg,CC,$@)
-	$(Q)$(CC) $(CFLAGS) $(INCLUDES) -c $(filter %.c,$^) -o $@
+	$(Q)$(CC) $(CFLAGS) $(INCLUDES) $(MJFLAGS) -c $(filter %.c,$^) -o $@
 
 $(OUTPUT)/%.skel.h: $(OUTPUT)/%.bpf.o | $(OUTPUT) $(BPFTOOL)
 	$(call msg,GEN-SKEL,$@)
@@ -222,14 +254,14 @@ $(OUTPUT)/%.skel.h: $(OUTPUT)/%.bpf.o | $(OUTPUT) $(BPFTOOL)
 $(OUTPUT)/%.bpf.o: %.bpf.c $(LIBBPF_OBJ) $(wildcard %.h) $(ARCH)/vmlinux.h | $(OUTPUT)
 	$(call msg,BPF,$@)
 	$(Q)$(CLANG) $(BPFCFLAGS) -target bpf -D__TARGET_ARCH_$(ARCH)	      \
-		     -I$(ARCH)/ $(INCLUDES) -c $(filter %.c,$^) -o $@ &&      \
+		     -I$(ARCH)/ $(INCLUDES) $(CLANG_BPF_SYS_INCLUDES) $(MJFLAGS) -c $(filter %.c,$^) -o $@ &&      \
 	$(LLVM_STRIP) -g $@
 
 $(patsubst %,$(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/%.o,$(LIBBPF_EXAMPLE_APP)): %.o: %.skel.h
 
 $(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/%.o: $(LIBBPF_EXAMPLE_SRC)/%.c $(wildcard %.h) $(LIBBPF_OBJ) | $(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)
 	$(call msg,CC,$@)
-	$(Q)$(CC) $(CFLAGS) $(INCLUDES) -c $(filter %.c,$^) -o $@
+	$(Q)$(CC) $(CFLAGS) $(INCLUDES) $(MJFLAGS) -c $(filter %.c,$^) -o $@
 
 $(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/%.skel.h: $(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/%.bpf.o | $(OUTPUT)/$(LIBBPF_EXAMPLE_SRC) $(BPFTOOL)
 	$(call msg,GEN-SKEL,$@)
@@ -238,7 +270,7 @@ $(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/%.skel.h: $(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/%.bpf.
 $(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/%.bpf.o: $(LIBBPF_EXAMPLE_SRC)/%.bpf.c $(LIBBPF_OBJ) $(wildcard %.h) $(ARCH)/vmlinux.h | $(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)
 	$(call msg,BPF,$@)
 	$(Q)$(CLANG) $(BPFCFLAGS) -target bpf -D__TARGET_ARCH_$(ARCH)	      \
-		     -I$(ARCH)/ $(INCLUDES) -c $(filter %.c,$^) -o $@ &&      \
+		     -I$(ARCH)/ $(INCLUDES) $(CLANG_BPF_SYS_INCLUDES) $(MJFLAGS) -c $(filter %.c,$^) -o $@ &&      \
 	$(LLVM_STRIP) -g $@
 
 btfhub-archive: force
