@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 #
-# build.sh — libbpf-tools 构建入口（自动补齐常用 make 变量）
+# build.sh — libbpf-tools 构建入口（默认构建 + 生成 compile_commands.json）
 #
 # 用法: ./build.sh [目标] [KEY=VALUE ...] [make 选项 ...]
 #
 # 目标:
-#   all      (默认) 构建全部工具
-#   ccdb     生成 compile_commands.json (即 make compile-commands)
+#   (默认)   全量构建并生成 compile_commands.json (即 make compile-commands)
+#   all      只构建工具, 不生成 compile_commands.json (增量, 不重编对象)
 #   clean    清理构建产物 (含 compile_commands.json)
 #   其他     原样作为 make 目标, 如 ./build.sh sigsnoop  ./build.sh bootstrap
 #
 # 常用透传参数:
 #   V=1                                    详细输出
-#   -j8                                    并行编译
-#   ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-   交叉编译 (arm64 为静态链接)
+#   -j8                                    并行编译 (默认自动 -j$(nproc))
+#   ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-   交叉编译, 建议配 all 目标
 #   USE_BLAZESYM=1                         启用 blazesym 符号化 (memleak/opensnoop, 需 cargo+网络)
 #
 # 自动注入 (未被显式覆盖时):
@@ -31,17 +31,26 @@ usage() {
 	exit 0
 }
 
-target=all
-if [ $# -gt 0 ]; then
-	case "$1" in
-	ccdb)           target=compile-commands; shift ;;
-	clean|all)      target=$1; shift ;;
-	help|-h|--help) usage ;;
-	-*)             : ;;                 # make 选项 (-j8 等), 全部透传
-	*=*)            : ;;                 # KEY=VALUE, 全部透传
-	*)              target=$1; shift ;;   # 其余一律当 make 目标
-	esac
-fi
+# 默认: 构建并生成 compile_commands.json
+# 第一个"裸词"参数作为 make 目标 (任意顺序, KEY=VALUE/-j 等自动跳过继续透传)
+target=compile-commands
+seen_target=0
+new_args=()
+for arg in "$@"; do
+	if [ "$seen_target" -eq 0 ]; then
+		case "$arg" in
+		ccdb)           seen_target=1 ;;             # 与默认一致, 显式写法
+		all)            target=all; seen_target=1 ;; # 只构建, 不生成 DB
+		clean)          target=clean; seen_target=1 ;;
+		help|-h|--help) usage ;;
+		-*|*=*)         new_args+=("$arg") ;;        # make 选项 / KEY=VALUE, 透传
+		*)              target="$arg"; seen_target=1 ;;
+		esac
+	else
+		new_args+=("$arg")
+	fi
+done
+set -- ${new_args[@]+"${new_args[@]}"}
 
 # 判断用户是否已显式传入 KEY=VALUE
 has_arg() { [[ " $* " == *" $1="* ]]; }
@@ -66,6 +75,11 @@ fi
 # 默认关闭 blazesym (cargo 拉取需网络); 需要符号化时显式 USE_BLAZESYM=1
 if ! has_arg USE_BLAZESYM "$@"; then
 	MAKE_ARGS+=(USE_BLAZESYM=0)
+fi
+
+# 默认并行; 用户已传 -j / --jobs 则不注入
+if ! [[ "$*" =~ (-j|--jobs) ]]; then
+	MAKE_ARGS+=("-j$(nproc)")
 fi
 
 if [ "${DRY_RUN:-0}" = 1 ]; then

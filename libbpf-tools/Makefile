@@ -201,8 +201,9 @@ COMPILE_DB_CC ?= $(CLANG)
 compile-commands:
 	$(call msg,GEN,compile_commands.json)
 	$(Q)$(MAKE) $(LIBBPF_OBJ) $(BPFTOOL)
-	$(Q)rm -f $(OUTPUT)/*.o $(OUTPUT)/*.o.json \
-		$(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/*.o $(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/*.o.json
+	$(Q)rm -f $(OUTPUT)/*.o $(OUTPUT)/*.o.json $(OUTPUT)/*.skel.h \
+		$(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/*.o $(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/*.o.json \
+		$(OUTPUT)/$(LIBBPF_EXAMPLE_SRC)/*.skel.h
 	$(Q)$(MAKE) CC="$(COMPILE_DB_CC)" GEN_COMPILE_DB=1 all
 	$(Q)fragments=$$(find $(OUTPUT) -name '*.o.json' | sort); \
 	[ -n "$$fragments" ] || { echo 'error: no -MJ fragments generated' >&2; exit 1; }; \
