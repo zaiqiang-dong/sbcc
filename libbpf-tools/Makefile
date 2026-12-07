@@ -77,6 +77,7 @@ APPS = \
 	cpudist \
 	cpufreq \
 	drsnoop \
+	demo \
 	execsnoop \
 	exitsnoop \
 	filelife \
